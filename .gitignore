@@ -1,0 +1,12 @@
+# Course-provided data and generated outputs
+*.csv
+cache_*.pkl
+catboost_info/
+*.log
+
+# Python
+__pycache__/
+.venv/
+
+# macOS
+.DS_Store

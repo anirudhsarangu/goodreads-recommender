@@ -1,0 +1,111 @@
+Assignment 1 writeup  (code: assignment1.py;  run `python assignment1.py [tasks]`, default all six)
+
+General setup: For each task I build a validation set that mimics the test set, compute features from the
+remaining training data, and train a LightGBM model on them. The final model is retrained on all examples,
+with test features computed from the full training file. For tasks 2, 4, 5 and 6 the validation split is by
+user.
+
+I mainly focused on the interaction prediction tasks (2, 4, 5) and the time delta task (6), but I also spent
+a bit of time on the rating prediction tasks (1 and 3).
+
+Tasks 1 & 3 (rating prediction, MSE): Zero ratings (books shelved without a rating) are not scored on the
+leaderboard, so I remove them from the training data and clip predictions to [1, 5]. This improved held-out
+MSE on nonzero ratings from 0.572 to 0.546 (task 1) and from 0.713 to 0.686 (task 3).
+The training data is split into 8 parts. For each part, the features below are computed using only the other
+7 parts, so no row's features have seen its own rating. A LightGBM regressor is then trained on these features:
+ - a biased matrix factorisation (numba SGD, 20 factors) plus a separately regularised bias-only model;
+ - user and item statistics (smoothed means, counts, std, rating histograms);
+ - item-kNN and user-kNN predictions built from rating residuals (r - mu - b_u - b_i);
+ - task 3 only: the ratings of the same user's and the same item's interactions nearest in time to the query.
+
+Tasks 2, 4 & 5 (which of two items is the real interaction, accuracy): The negatives in the test pairs are
+sampled in proportion to item popularity (popularity alone is ~50% accurate on them). So I hold out interactions
+as positives (a random 10% for tasks 2/4, three splits; for task 5 each user's last interaction, plus a second
+split using the second-to-last one) and pair each with a negative sampled in proportion to popularity.
+Features shared by all three tasks, for each (user, candidate):
+ - BPR trained with popularity-sampled negatives (numba, 128 factors), which matches how the test negatives were
+   drawn; implicit's BPR and ALS scores; ALS history similarity;
+ - item-item co-occurrence: sum/max/top-5 cosine between the candidate and the user's history, versions weighted
+   by user activity and by conditional probability, cosine with the most recent items, and transition counts
+   (items that come right before/after the candidate in other users' sequences);
+ - time features: how popular the candidate was during the user's active period and the item's first/last/mean
+   time; for tasks 4 and 5 also the candidate's popularity in windows (7d/30d/1y/5y) around the query time and
+   time-decayed similarity to the user's items closest to that time.
+Model: a pointwise LightGBM classifier and a pairwise one on (A-B, A, B) features; the pair decision uses the sum
+of their log-odds. I train three such pairs (different seeds and tree sizes), a CatBoost pair, and a siamese
+neural network whose output is f(item1) - f(item2). Scores are scaled to unit standard deviation and combined
+with weights 2 (LightGBM) : 1 : 1. 5-fold CV accuracy, before -> after adding CatBoost and the network: task 2
+0.9492 -> 0.9495, task 4 0.9391 -> 0.9394, task 5 0.9270 -> 0.9274. (The per-task feature gains listed below
+were measured with LightGBM only, without this blend.)
+Two fixed rules are applied last: a candidate already in the user's training history is the negative; and in task
+5 an item never seen in training is the positive (negatives are always drawn from seen items).
+
+Task 2 only (no timestamp): adds FISM-style BPR, time-aware BPR and session co-occurrence (all described under
+task 4), using each user's median activity time as the time context: 0.9483 -> 0.9492.
+It also uses EASE (Steck 2019), a linear item-item autoencoder with a closed-form solution: B = I - P
+diag(1/diag(P)), P = (X^T X + lambda I)^-1, score(u, c) = sum over the user's books j of B[j, c]. It is
+full-rank, so it complements the low-rank BPR-type models. There are more books (51k) than users (31k), so P is
+never formed; the needed terms come from (X X^T + lambda I)^-1 via the Woodbury identity. lambda = 500 was the
+best of 20/100/500/2000/8000. Adding the raw and popularity-normalised scores: 0.9492 -> 0.9500 (better on all
+five folds).
+Tried and not kept: SASRec (+0.0001); a Mult-DAE neural autoencoder (the AutoRec idea for implicit feedback;
+0.849 alone, +0.0001 in the stack).
+
+Task 4 only (a timestamped interaction from the middle of the history): adds time-aware models as features:
+ - time-aware BPR: score = b_i + b_{i,half-year(t)} + <P_u, Q_i + Q_{i,year(t)}> (0.901 accuracy alone);
+ - the same with user drift (the timeSVD++ idea): P_u becomes P_u + P_{u,year(t)}; 128 factors, 2 seeds averaged
+   (0.915 alone);
+ - FISM-style BPR (the SVD++ idea for implicit data): the user is the normalised sum of the vectors of their
+   books;
+ - time-local FISM: the user is represented by the books read close to the query time, weighted by exp(-|t -
+   t_query| / tau) for tau = 30 days, 180 days, 2 years, plus the 10 nearest books; also a FISM model trained
+   this way. The 180-day version alone is 0.881 vs 0.854 for plain FISM;
+ - a BERT4Rec-style bidirectional transformer: a [MASK] token is placed at the query time inside the user's
+   history and the candidate is scored for that slot from the books before and after it;
+ - session co-occurrence: books other users read within 30 days of the candidate, compared with the books this
+   user read near the query time;
+ - EASE (as in task 2, lambda = 500): the plain score and time-local scores (tau = 180 days, 2 years), each also
+   divided by sqrt(popularity).
+5-fold CV accuracy: 0.9370 with shared features only, 0.9387 with time-aware BPR, FISM, BERT4Rec and session
+features, 0.9391 with the 3-pair ensemble, 0.9396 with time-local FISM, 0.9404 with user drift and EASE (each
+alone was within noise, together better on all five folds).
+Tried and not kept: dropping zero-rated positives (no change); 5 instead of 3 holdout splits (+0.0003).
+
+Task 5 only (next item): adds two sequential models as features, plus the FISM-style BPR score from task 4:
+ - FPMC (Factorized Personalized Markov Chain): BPR-trained score = item bias + user-item term + (previous
+   item)-(candidate) transition term, 64 factors, popularity-sampled negatives;
+ - SASRec: 2-layer causal self-attention over the user's last 50 items (PyTorch, 64 dims, BPR loss against
+   popularity-sampled negatives); the score is the final hidden state dotted with the candidate's embedding.
+5-fold CV accuracy: 0.9245 with shared features only, +FPMC 0.9254, +SASRec 0.9260, both 0.9262, with the 3-pair
+ensemble 0.9266, +FISM 0.9270.
+Tried and not kept: session co-occurrence (-0.0001 together with FISM); time-local FISM and EASE on the 30,000
+most popular books (the full inverse is too large for 232k books): +0.0004 +- 0.0003 in CV and the public score
+did not improve (0.9275 -> 0.9272).
+
+Final held-out accuracy (5-fold CV): task 2 0.950, task 4 0.940, task 5 0.927.
+
+Task 6 (time until next interaction, MAE): Pseudo-targets: remove every user's last k (k = 1, 2, 3) interactions,
+for all users at once as in the test set, and predict the gap from the end of the remaining history to the next one.
+Features:
+ - user gap history: last 8 gaps, quantiles, log-gap mean/std, activity rate, last time, distance to the data end;
+ - the target item's timeline relative to the user's last time: share of its interactions after it, CDF over 7d-1y;
+ - typical gaps around the item: other users' gap just before the target item and just after the user's last item;
+ - co-reader gaps: for users who read both the user's last (or second-to-last) item and the target: time between.
+Model 1: LightGBM trained to minimise absolute error, once on raw gaps and once on log gaps, then averaged (a
+"pair"). I average three pairs (different seeds and tree sizes) with a small neural network, weighted 2:1. MAE on
+held-out users: one pair 6.94M, three pairs 6.92M, with the neural network 6.91M.
+End-of-activity correction: a user's last gap is usually ~1.2x their typical gap, and the test gap comes one step
+later than anything I can train on. So I train on the 2nd-4th last interactions, predict the last one, and learn how
+much to scale predictions up per group: year of the user's last activity (<=2015, 2016, 2017) x how much of the
+target book's reading happened after that time (3 levels). Tested one step earlier, this cut MAE by ~0.5%.
+Model 2 ("virtual end dates"): the pseudo-targets above are easier than the test (the course baseline scores 12.05M
+on them vs 13.56M on the leaderboard), because the real target is the last interaction before the data ends. So for
+12 virtual end dates E' (3 months to 4 years before the real end) I hide everything after E', remove each user's
+last visible interaction and predict the gap to it, with "time left in the data" measured to E'. Targets are exact
+for users active again after E', approximate for the rest. Same three LightGBM pairs, 560k rows, no absolute-time
+feature. 5-fold user CV on exact targets: model 1 5.00M, model 2 4.72M; on all users 6-12 months back the 50/50
+average beats model 1 by 1.1%.
+Final prediction: 50/50 average of model 1 (with multipliers) and model 2 (public leaderboard 8.33M -> 8.26M).
+Tried and not kept: CatBoost (7.16M alone); the median of all models; a bias model on log-gaps (alpha + beta_user +
+beta_item; 10.2M alone, no gain as a feature); an FPMC transition score; other multiplier groupings; a second-stage
+correction model; model 2 trained only on exact rows (4.47M on them, 35% worse on the rest).
