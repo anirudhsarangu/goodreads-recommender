@@ -1,20 +1,20 @@
 # Goodreads recommender: six prediction tasks
 
-CSE 258 (Recommender Systems, UCSD, Fall 2026), Assignment 1. This is a solution to six recommendation tasks on Goodreads book interactions, ranked on a class leaderboard.
+CSE 258 (Recommender Systems, UCSD, Fall 2026), Assignment 1. This is a solution to six recommendation tasks on Goodreads book interactions.
 
 - **Code:** [`assignment1.py`](assignment1.py). One script solves all six tasks.
 - **Write-up:** [`writeup.txt`](writeup.txt). It covers the method for each task and the validation results.
 
 ## Tasks and approach
 
-| Task | What is predicted | Approach | Held-out score | Leaderboard rank |
-|---|---|---|---|---|
-| 1 | Rating (MSE) | Out-of-fold stacked LightGBM regressor on biased MF, a bias-only model, user/item statistics, and item- and user-kNN residual features | MSE 0.546 | 217 |
-| 2 | Which of two books the user read (accuracy) | BPR with popularity-sampled negatives, ALS, FISM-style BPR, EASE and item co-occurrence features; blend of LightGBM pairs, CatBoost and a siamese network | 0.950 | 30 |
-| 3 | Rating, with timestamps (MSE) | As task 1, plus the ratings of the same user's and item's interactions nearest in time | MSE 0.686 | 197 |
-| 4 | Which of two books the user read, at a given time | As task 2, plus time-aware BPR with user drift (timeSVD++ idea), time-local FISM, a BERT4Rec-style transformer and session co-occurrence | 0.940 | **23** |
-| 5 | Which of two books is the user's next read | As task 2, plus sequential models: FPMC and SASRec (PyTorch) | 0.927 | 32 |
-| 6 | Time until a user's next interaction (MAE) | LightGBM (L1) and an MLP on gap history and item-timing features with an end-of-activity correction, averaged with a second model trained on "virtual end date" pseudo-targets | 8.26M on the public leaderboard | 72 |
+| Task | What is predicted | Approach | Held-out score |
+|---|---|---|---|
+| 1 | Rating (MSE) | Out-of-fold stacked LightGBM regressor on biased MF, a bias-only model, user/item statistics, and item- and user-kNN residual features | MSE 0.546 |
+| 2 | Which of two books the user read (accuracy) | BPR with popularity-sampled negatives, ALS, FISM-style BPR, EASE and item co-occurrence features; blend of LightGBM pairs, CatBoost and a siamese network | 0.950 |
+| 3 | Rating, with timestamps (MSE) | As task 1, plus the ratings of the same user's and item's interactions nearest in time | MSE 0.686 |
+| 4 | Which of two books the user read, at a given time | As task 2, plus time-aware BPR with user drift (timeSVD++ idea), time-local FISM, a BERT4Rec-style transformer and session co-occurrence | 0.940 |
+| 5 | Which of two books is the user's next read | As task 2, plus sequential models: FPMC and SASRec (PyTorch) | 0.927 |
+| 6 | Time until a user's next interaction (MAE) | LightGBM (L1) and an MLP on gap history and item-timing features with an end-of-activity correction, averaged with a second model trained on "virtual end date" pseudo-targets | 8.26M on the public leaderboard |
 
 Held-out scores are 5-fold cross-validation accuracy for tasks 2, 4 and 5, and held-out MSE on nonzero ratings for tasks 1 and 3.
 
